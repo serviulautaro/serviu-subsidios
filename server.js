@@ -723,6 +723,7 @@ async function pgUpdate(table, filtros = [], valuesObj = {}) {
 
 async function pgDelete(table, filtros = []) {
   validarTabla(table);
+  if (table === 'personas') return eliminarPersonaSinActividad(filtros);
   await ensureRuntimeSchema();
   if (!filtros.length) throw new Error('Delete sin filtros bloqueado.');
   const values = [];
@@ -731,6 +732,51 @@ async function pgDelete(table, filtros = []) {
   sql += ' RETURNING *';
   const { rows } = await requirePg().query(sql, values);
   return rows;
+}
+
+async function eliminarPersonaSinActividad(filtros) {
+  const filtro = Array.isArray(filtros) && filtros.length === 1 ? filtros[0] : null;
+  if (filtro?.col !== 'id' || (filtro.op && filtro.op !== 'eq') ||
+      typeof filtro.value !== 'string' || !filtro.value.trim()) {
+    const error = new Error('Indique el ID de un único solicitante.');
+    error.status = 400;
+    throw error;
+  }
+
+  const cliente = await requirePg().connect();
+  try {
+    await cliente.query('BEGIN');
+    await cliente.query("SET LOCAL lock_timeout = '5s'");
+    await cliente.query('LOCK TABLE personas IN ROW EXCLUSIVE MODE');
+    await cliente.query('LOCK TABLE solicitudes IN SHARE MODE');
+    const { rows: [persona] } = await cliente.query(
+      `SELECT p.id, (
+        btrim(coalesce(p.comite_id::text, '')) <> ''
+        OR btrim(coalesce(p.comite, '')) <> ''
+        OR EXISTS (SELECT 1 FROM solicitudes s WHERE s.persona_id = p.id)
+      ) AS activa
+      FROM personas p WHERE p.id = $1 FOR UPDATE OF p`,
+      [filtro.value]
+    );
+    if (persona?.activa) {
+      const error = new Error('No se puede eliminar un solicitante con comité asignado o solicitudes registradas.');
+      error.status = 409;
+      throw error;
+    }
+    if (!persona) {
+      const error = new Error('El solicitante ya no está registrado.');
+      error.status = 404;
+      throw error;
+    }
+    const { rows } = await cliente.query('DELETE FROM personas WHERE id = $1 RETURNING *', [persona.id]);
+    await cliente.query('COMMIT');
+    return rows;
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
 }
 
 async function cargarSolicitudesServidor(opts = {}) {

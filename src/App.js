@@ -2223,6 +2223,11 @@ function PersonasView({ personas, solicitudes, comites, onSave, onDetail, progra
       : personas.filter(p => normalizarBusqueda(p.nombre || "").includes(normalizarBusqueda(searchTexto)));
 
   const getSols = (id) => solicitudes.filter(s => esSolicitudDePersona(s, id));
+  const solicitanteActivo = (persona) => Boolean(
+    String(persona?.comiteId || persona?.comite_id || "").trim() ||
+    String(persona?.comite || "").trim() ||
+    solicitudes.some(sol => esSolicitudDePersona(sol, persona?.id))
+  );
   const getDocPct = (id) => {
     const sols = getSols(id);
     if (!sols.length) return null;
@@ -2234,12 +2239,20 @@ function PersonasView({ personas, solicitudes, comites, onSave, onDetail, progra
 
   const eliminar = (e, id) => {
     e.stopPropagation();
+    const persona = personas.find(p => p.id === id);
+    if (!persona || solicitanteActivo(persona)) return;
     setPendingDeleteId(id);
     setClaveInput("");
     setClaveError(false);
   };
 
   const confirmarEliminar = async () => {
+    const persona = personas.find(p => p.id === pendingDeleteId);
+    if (!persona || solicitanteActivo(persona)) {
+      setPendingDeleteId(null);
+      setClaveInput("");
+      return;
+    }
     if (claveInput === ADMIN_KEY) {
       try {
         const res = await fetch(`${API}/api/db/personas/delete`, {
@@ -2248,10 +2261,11 @@ function PersonasView({ personas, solicitudes, comites, onSave, onDetail, progra
           body: JSON.stringify({ filters: [{ op: "eq", col: "id", value: pendingDeleteId }] })
         });
         const json = await res.json().catch(() => ({}));
-        if (!res.ok || json.ok === false) {
+        if (!res.ok || json.ok !== true || !Array.isArray(json.data) ||
+            !json.data.some(fila => fila.id === pendingDeleteId)) {
           throw new Error(json.error || "No se pudo eliminar en el servidor.");
         }
-        onSave(personas.filter(x => x.id !== pendingDeleteId));
+        onSave(personas.filter(x => x.id !== pendingDeleteId), { soloEstadoLocal: true });
         setPendingDeleteId(null);
         setClaveInput("");
       } catch (err) {
@@ -2404,7 +2418,10 @@ function PersonasView({ personas, solicitudes, comites, onSave, onDetail, progra
               <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                 {dp !== null && <div style={{ textAlign: "right" }}><div style={{ fontSize: 11, color: "#aaa" }}>DOCS</div><div style={{ fontSize: 15, fontWeight: 800, color: statusColor(dp) }}>{dp}%</div></div>}
                 <div style={{ background: sols > 0 ? "#EFF6FF" : "#f5f5f5", color: sols > 0 ? "#1e3a5f" : "#999", borderRadius: 20, padding: "3px 12px", fontSize: 12, fontWeight: 700 }}>{sols} solicitudes</div>
-                <button onClick={(e) => eliminar(e, p.id)} style={{ background: "#FEF2F2", color: "#DC2626", border: "none", borderRadius: 8, padding: "6px 10px", cursor: "pointer" }}>X</button>
+                {!solicitanteActivo(p) && (
+                  <button type="button" aria-label={`Eliminar a ${p.nombre}`} onClick={(e) => eliminar(e, p.id)}
+                    style={{ background: "#FEF2F2", color: "#DC2626", border: "none", borderRadius: 8, padding: "6px 10px", cursor: "pointer" }}>X</button>
+                )}
               </div>
             </div>
           );
@@ -9875,9 +9892,6 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
   const [filtroTipoListos, setFiltroTipoListos] = useState("");
   const [filtroLugarRuralListos, setFiltroLugarRuralListos] = useState("");
   const [showModalPersona, setShowModalPersona] = useState(false);
-  const [pendingDeleteId, setPendingDeleteId] = useState(null);
-  const [claveInput, setClaveInput] = useState("");
-  const [claveError, setClaveError] = useState(false);
   const [personaMover, setPersonaMover] = useState(null);
   const [comiteDestinoMover, setComiteDestinoMover] = useState("");
   const [programaDestinoAbierto, setProgramaDestinoAbierto] = useState("");
@@ -10284,37 +10298,6 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
     }
   };
 
-  const confirmarEliminarPersona = async () => {
-    if (claveInput !== ADMIN_KEY) {
-      setClaveError(true);
-      return;
-    }
-    const personaEliminar = personas.find(p => p.id === pendingDeleteId);
-    try {
-      const res = await fetch(`${API}/api/db/personas/delete`, {
-        method: "DELETE",
-        headers: jsonHeaders(),
-        body: JSON.stringify({ filters: [{ op: "eq", col: "id", value: pendingDeleteId }] })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.ok === false) {
-        throw new Error(json.error || "No se pudo eliminar en el servidor.");
-      }
-      onSavePersonas(personas.filter(p => p.id !== pendingDeleteId));
-      await registrarAuditoria?.("eliminar_solicitante_admin", "personas", pendingDeleteId, {
-        solicitante: personaEliminar?.nombre || "",
-        rut: personaEliminar?.rut || "",
-        comite: comite?.nombre || "",
-        detalle: "Eliminado desde detalle de comite con clave de administrador. Documentos y respaldos no se borran.",
-      });
-      setPendingDeleteId(null);
-      setClaveInput("");
-      setClaveError(false);
-    } catch (err) {
-      alert("No se pudo eliminar el solicitante en la base principal. No se quitara de pantalla para evitar que vuelva a aparecer. Detalle: " + (err?.message || err));
-    }
-  };
-
   const abrirMover = (e, persona) => {
     e.stopPropagation();
     setPersonaMover(persona);
@@ -10323,13 +10306,6 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
     setMotivoMovimiento("");
     setClaveMoverAdmin("");
     setClaveMoverError(false);
-  };
-
-  const abrirEliminarAdmin = (e, persona) => {
-    e.stopPropagation();
-    setPendingDeleteId(persona.id);
-    setClaveInput("");
-    setClaveError(false);
   };
 
   const quitarDesmarqueEnTramite = async (e, persona) => {
@@ -10815,10 +10791,6 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
                   style={{ background: desmarcadoBloqueado ? "#FFF7ED" : "#EFF6FF", color: desmarcadoBloqueado ? "#C2410C" : "#1D4ED8", border: "1px solid " + (desmarcadoBloqueado ? "#FDBA74" : "#BFDBFE"), borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 12, fontWeight: 700 }}>
                   {desmarcadoBloqueado ? "Mover (admin)" : "Mover"}
                 </button>
-                <button onClick={(e) => abrirEliminarAdmin(e, p)}
-                  style={{ background: "#FEF2F2", color: "#B91C1C", border: "1px solid #FCA5A5", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 12, fontWeight: 800 }}>
-                  Borrar (admin)
-                </button>
               </div>
             </div>
           );
@@ -10955,29 +10927,6 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
         </Modal>
       )}
 
-      {pendingDeleteId && (
-        <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.5)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:2000 }}
-          onClick={() => setPendingDeleteId(null)}>
-          <div style={{ background:"#fff", borderRadius:14, padding:"28px 32px", width:400, boxShadow:"0 24px 64px rgba(0,0,0,0.25)" }} onClick={e => e.stopPropagation()}>
-            <div style={{ fontSize:16, fontWeight:700, color:"#DC2626", marginBottom:8 }}>🗑 Eliminar solicitante</div>
-            <div style={{ fontSize:13, color:"#555", marginBottom:18, lineHeight:1.6 }}>
-              Esta acción es irreversible. Ingresa la clave de administrador para confirmar la eliminación.
-            </div>
-            <input type="password" autoComplete="new-password" autoFocus value={claveInput}
-              onChange={e => { setClaveInput(e.target.value); setClaveError(false); }}
-              onKeyDown={e => e.key === "Enter" && confirmarEliminarPersona()}
-              placeholder="Clave de administrador"
-              style={{ width:"100%", padding:"10px 14px", borderRadius:8, border:"1.5px solid " + (claveError ? "#DC2626" : "#ddd"), fontSize:14, boxSizing:"border-box", marginBottom:claveError ? 6 : 20 }} />
-            {claveError && <div style={{ fontSize:12, color:"#DC2626", marginBottom:14 }}>⚠ Clave incorrecta. Intenta nuevamente.</div>}
-            <div style={{ display:"flex", justifyContent:"flex-end", gap:10 }}>
-              <button onClick={() => setPendingDeleteId(null)}
-                style={{ padding:"9px 18px", borderRadius:8, border:"1px solid #ddd", background:"#fff", fontSize:14, fontWeight:600, cursor:"pointer" }}>Cancelar</button>
-              <button onClick={confirmarEliminarPersona}
-                style={{ padding:"9px 20px", borderRadius:8, background:"#DC2626", color:"#fff", border:"none", fontSize:14, fontWeight:600, cursor:"pointer" }}>Eliminar</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
