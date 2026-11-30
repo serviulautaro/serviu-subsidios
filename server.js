@@ -10,6 +10,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { Pool } = require('pg');
 const { S3Client, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, GetObjectCommand, CopyObjectCommand } = require('@aws-sdk/client-s3');
 const JSZip = require('jszip');
+const { personaPerteneceAComite } = require('./src/utils/comitesRegistro');
 // (documentos generados en HTML — sin dependencia docx)
 
 const app = express();
@@ -1296,6 +1297,9 @@ app.patch('/api/db/:table/update', async (req, res) => {
 
 app.delete('/api/db/:table/delete', async (req, res) => {
   try {
+    if (req.params.table === 'comites') {
+      return res.status(403).json({ ok: false, error: 'Para eliminar un comité, confirme la clave desde Gestión de comités.' });
+    }
     const data = await pgDelete(req.params.table, req.body?.filters || []);
     cacheBootstrap = null;
     if (req.params.table === 'solicitudes') cacheSolicitudes = null;
@@ -1448,10 +1452,71 @@ app.post('/api/zip-documentos', async (req, res) => {
   }
 });
 
+async function eliminarComiteAdmin({ p_comite_id: id, p_username: usuario, p_password: clave }) {
+  if (typeof id !== 'string' || !id.trim() || typeof usuario !== 'string' ||
+      !usuario.trim() || typeof clave !== 'string' || !clave) {
+    const err = new Error('Ingrese el usuario y la clave de administrador.');
+    err.status = 400;
+    throw err;
+  }
+
+  const cliente = await requirePg().connect();
+  try {
+    await cliente.query('BEGIN');
+    await cliente.query("SET LOCAL lock_timeout = '5s'");
+    const { rows: [admin] } = await cliente.query(
+      `SELECT id, nombre FROM app_users
+       WHERE lower(username) = lower(trim($1)) AND activo = true AND rol = 'admin'
+         AND debe_cambiar_clave = false
+         AND password_hash = encode(digest(password_salt || $2, 'sha256'), 'hex')
+       FOR SHARE`,
+      [usuario, clave]
+    );
+    if (!admin) {
+      const err = new Error('Usuario o clave de administrador incorrectos.');
+      err.status = 403;
+      throw err;
+    }
+    // Mantener estable la membresía hasta confirmar la eliminación.
+    await cliente.query('LOCK TABLE personas, solicitudes IN SHARE MODE');
+    const { rows: [comite] } = await cliente.query('SELECT * FROM comites WHERE id = $1 FOR UPDATE', [id]);
+    if (!comite) {
+      const err = new Error('El comité ya no está registrado.');
+      err.status = 404;
+      throw err;
+    }
+    const { rows: personas } = await cliente.query('SELECT id, comite_id, comite, observaciones FROM personas');
+    const { rows: solicitudes } = await cliente.query('SELECT persona_id, programa_id, codigo_comite, comite FROM solicitudes');
+    if (personas.some(persona => personaPerteneceAComite(persona, comite, solicitudes))) {
+      const err = new Error('No se puede eliminar un comité con solicitantes activos.');
+      err.status = 409;
+      throw err;
+    }
+    await cliente.query('DELETE FROM comites WHERE id = $1', [id]);
+    await cliente.query(
+      `INSERT INTO audit_log (user_id, usuario, accion, entidad, entidad_id, detalle)
+       VALUES ($1, $2, 'eliminar_comite', 'comites', $3, $4::jsonb)`,
+      [admin.id, admin.nombre, id, JSON.stringify({ comite: comite.nombre })]
+    );
+    await cliente.query('COMMIT');
+    cacheBootstrap = null;
+    return { id };
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
 app.post('/api/rpc/:fn', async (req, res) => {
   try {
     const fn = req.params.fn;
     const body = req.body || {};
+    if (fn === 'eliminar_comite_admin') {
+      const data = await eliminarComiteAdmin(body);
+      return res.json({ ok: true, data });
+    }
     if (fn === 'login_app_user') {
       const { rows } = await requirePg().query(
         `SELECT id, nombre, username, rol, debe_cambiar_clave

@@ -1,3 +1,5 @@
+import { personaPerteneceAComite } from "./utils/comitesRegistro";
+
 const DEMO_ADMIN_KEY = "196560";
 const DEMO_DB_KEY = "serviu_demo_db_v1";
 
@@ -158,6 +160,20 @@ class DemoQuery {
 
 const rpc = async (fn, params = {}) => {
   const db = loadDb();
+  if (fn === "eliminar_comite_admin") {
+    const username = String(params.p_username || "").trim().toLowerCase();
+    const admin = db.app_users.find(u => u.username === username && u.password === params.p_password &&
+      u.activo && u.rol === "admin" && !u.debe_cambiar_clave);
+    if (!admin) return { data: null, error: { message: "Usuario o clave de administrador incorrectos." } };
+    const comite = db.comites.find(c => c.id === params.p_comite_id);
+    if (!comite) return { data: null, error: { message: "El comité ya no está registrado." } };
+    if (db.personas.some(persona => personaPerteneceAComite(persona, comite, db.solicitudes))) {
+      return { data: null, error: { message: "No se puede eliminar un comité con solicitantes activos." } };
+    }
+    db.comites = db.comites.filter(c => c.id !== comite.id);
+    saveDb(db);
+    return { data: { id: comite.id }, error: null };
+  }
   if (fn === "login_app_user") {
     const username = String(params.p_username || "").trim().toLowerCase();
     const user = db.app_users.find(u => u.username === username && u.password === params.p_password && u.activo);

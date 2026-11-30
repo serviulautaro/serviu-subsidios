@@ -6,6 +6,7 @@ import SiguientePaso from "./components/SiguientePaso";
 import RevisionAbogadoPanel from "./components/RevisionAbogadoPanel";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import JSZip from "jszip";
+import { COMITES_FIJOS, COMITES_HABITABILIDAD, buscarComiteBase, normComiteComparar, personaPerteneceAComite } from "./utils/comitesRegistro";
 import {
   COMITE_DESMARQUE,
   esDesmarcado,
@@ -688,21 +689,6 @@ function combinarProgramas(programasCustom = []) {
   return Array.from(porId.values()).map(normalizarProgramaBaseParaSolicitudes);
 }
 
-const COMITES_FIJOS = [
-  { codigo:"gr1R", nombre:"Comité de Vivienda Rural Mi Nuevo Hogar",         tipo:"RURAL"  },
-  { codigo:"gr2R", nombre:"Comité de Vivienda Rural La Fuerza",               tipo:"RURAL"  },
-  { codigo:"gr3R", nombre:"Comité de Vivienda Rural Küme Ruka",               tipo:"RURAL"  },
-  { codigo:"gr4R", nombre:"Comité de Vivienda Rural Newen Mapu",              tipo:"RURAL"  },
-  { codigo:"gr5R", nombre:"Comité de Vivienda Rural Kimey Ruca",              tipo:"RURAL"  },
-  { codigo:"gr6R", nombre:"Comité de Vivienda Rural El Esfuerzo",            tipo:"RURAL"  },
-  { codigo:"gr1U", nombre:"Comité de Vivienda Urbano Pioneros de Lautaro",    tipo:"URBANO" },
-  { codigo:"gr2U", nombre:"Comité de Vivienda Urbano (Por Constituir)",       tipo:"URBANO" },
-];
-
-const COMITES_HABITABILIDAD = [
-  { id: "comite_desmarque", codigo: "comite_desmarque", nombre: "DESMARQUE DE VIVIENDA", tipo: "DESMARQUE", programaId: "habitabilidad" },
-];
-
 // Directiva de cada comité (fuente de verdad para el cargo automático)
 const COMITES_DIRECTIVA = [
   { codigo:"gr1R", directiva:[{rol:"Presidente",nombre:"Juan Pérez González"},{rol:"Secretario",nombre:"Carlos Hernán Paillaleo Paillaleo"},{rol:"Tesorero",nombre:"Elías Fernando Apablaza Riffo"},{rol:"1er Director",nombre:"Juan Carlos Huenchuan Méndez"}]},
@@ -836,6 +822,10 @@ const comitesBaseCompletos = () => COMITES_FIJOS.map(c => {
   return { ...c, ...datos, id: c.codigo, directiva };
 });
 const comitesFijosSistema = () => [...comitesBaseCompletos(), ...COMITES_HABITABILIDAD];
+const comitesFijosVigentes = (comites = []) => {
+  const registrados = new Set(comites.map(comite => buscarComiteBase(comite)?.codigo));
+  return comitesFijosSistema().filter(comite => IS_DEMO_MODE || registrados.has(comite.codigo));
+};
 
 const buscarComitePersona = (comites = [], persona = {}) => {
   const base = comitesFijosSistema();
@@ -859,9 +849,6 @@ const buscarComitePersona = (comites = [], persona = {}) => {
   } : encontrado;
 };
 
-const normComiteComparar = (v) => (v || "").toString().toLowerCase().trim()
-  .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-  .replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ");
 const codigoComitePorConstituir = (comiteRef = {}) => {
   const id = String(comiteRef.id || "").trim();
   const codigo = String(comiteRef.codigo || "").trim();
@@ -875,20 +862,6 @@ const codigoComitePorConstituir = (comiteRef = {}) => {
   if (!esPorConstituir) return "";
   const esUrbano = texto.includes("urbano") || texto.includes("csp urbano") || texto.includes("csp_urbano") || texto.includes("gru");
   return esUrbano ? "gr2U" : "gr6R";
-};
-const referenciasComite = (comiteRef = {}) => {
-  const base = comitesFijosSistema();
-  const refs = [comiteRef.id, comiteRef.codigo].filter(Boolean).map(String);
-  const codigoAlias = codigoComitePorConstituir(comiteRef);
-  if (codigoAlias) refs.push(codigoAlias);
-  const nombreNorm = normComiteComparar(comiteRef.nombre);
-  const fijo = base.find(c =>
-    refs.includes(String(c.id)) ||
-    refs.includes(String(c.codigo)) ||
-    (nombreNorm && normComiteComparar(c.nombre) === nombreNorm)
-  );
-  if (fijo) refs.push(fijo.id, fijo.codigo);
-  return [...new Set(refs.filter(Boolean).map(String))];
 };
 const nombreComiteSistema = (nombre = "") => normalizarNombreSolicitante(nombre);
 const claveUnicaComiteSistema = (comiteRef = {}) =>
@@ -906,33 +879,6 @@ const deduplicarComitesSistema = (lista = []) => {
       return true;
     });
 };
-const personaPerteneceAComite = (persona = {}, comiteRef = {}, solicitudes = []) => {
-  const refs = referenciasComite(comiteRef);
-  const personaIdComite = String(persona.comiteId || persona.comite_id || "");
-  const nombreComite = normComiteComparar(comiteRef.nombre);
-  const nombrePersona = normComiteComparar(persona.comite);
-  const coincideAsignacionActual =
-    (personaIdComite && refs.includes(personaIdComite)) ||
-    (nombreComite && nombrePersona && nombreComite === nombrePersona);
-
-  // La asignacion guardada en la persona es la fuente de verdad para los
-  // listados actuales. Las solicitudes anteriores se conservan como historial,
-  // pero no deben volver a mostrar al solicitante en un comite de origen.
-  if (personaIdComite || nombrePersona) return Boolean(coincideAsignacionActual);
-
-  const esComiteDesmarqueRef = refs.includes("comite_desmarque") ||
-    (comiteRef.programaId || comiteRef.programa_id) === "habitabilidad" ||
-    nombreComite === normComiteComparar("DESMARQUE DE VIVIENDA");
-  return (solicitudes || []).some(s => {
-    if ((s.personaId || s.persona_id) !== persona.id) return false;
-    if (esComiteDesmarqueRef && (s.programaId || s.programa_id) === "habitabilidad") return true;
-    const codigo = String(s.codigoComite || s.codigo_comite || "");
-    if (codigo && refs.includes(codigo)) return true;
-    const nombreSol = normComiteComparar(s.comite);
-    return nombreComite && nombreSol && nombreSol === nombreComite;
-  });
-};
-
 function inferirCargo(personaNombre, comiteId, comites = []) {
   if (!personaNombre || !comiteId) return "Socio";
   const comite = buscarComitePersona(comites, { comiteId, comite: comiteId });
@@ -2022,10 +1968,12 @@ function FormPersona({ form, setForm, onGuardar, onCancelar, comites, comiteIdFi
   // Si el tipo es comite_PROGID, filtrar comités de ese programa
   const progIdSeleccionado = tipoSolicitud && tipoSolicitud.startsWith("comite_") ? tipoSolicitud.replace("comite_","") : null;
   const todosProgramas = combinarProgramas(programasCustom);
+  const comitesBaseVigentes = comitesFijosVigentes(comites);
+  const desmarqueVigente = comitesBaseVigentes.some(c => c.id === COMITE_DESMARQUE);
 
   const comitesMergedBase = [
-    ...COMITES_HABITABILIDAD,
-    ...COMITES_FIJOS.map(c => ({ id: c.codigo, nombre: c.nombre, tipo: c.tipo, programaId: c.tipo === "URBANO" ? "csp_urbano" : "csp_rural" })),
+    ...comitesBaseVigentes.map(c => ({ ...c, programaId: c.programaId ||
+      (c.tipo === "URBANO" ? "csp_urbano" : "csp_rural") })),
     ...(comites||[])
       .filter(sc => sc.nombre && ![...COMITES_FIJOS, ...COMITES_HABITABILIDAD].some(f => normN(f.nombre) === normN(sc.nombre)))
       .map(sc => ({
@@ -2068,13 +2016,13 @@ function FormPersona({ form, setForm, onGuardar, onCancelar, comites, comiteIdFi
           <div style={{ fontSize: 13, fontWeight: 700, color: "#444", marginBottom: 10 }}>¿Programa de solicitud? *</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 10 }}>
             {/* Programa Habitabilidad (desmarque) */}
-            <div onClick={() => seleccionarTipo("desmarque")}
+            {desmarqueVigente && <div onClick={() => seleccionarTipo("desmarque")}
               style={{ padding: "14px 16px", borderRadius: 10, border: "2px solid " + (tipoSolicitud === "desmarque" ? "#0891B2" : "#ddd"),
                 background: tipoSolicitud === "desmarque" ? "#E0F7FA" : "#fafafa", cursor: "pointer", textAlign: "center" }}>
               <ProgramaFigura programa={todosProgramas.find(p => p.id === "habitabilidad")} tipo="desmarque" size={58} />
               <div style={{ fontSize: 12, fontWeight: 700, color: tipoSolicitud === "desmarque" ? "#0891B2" : "#555", marginTop: 4 }}>Habitabilidad de Vivienda</div>
               <div style={{ fontSize: 10, color: "#888" }}>Desmarque</div>
-            </div>
+            </div>}
             {/* Programas CSP y personalizados (con comité) */}
             {todosProgramas.filter(p => p.id !== "habitabilidad").map(p => (
               <div key={p.id} onClick={() => seleccionarTipo("comite_" + p.id)}
@@ -3881,8 +3829,7 @@ function DetallePersona({ personaId, personas, solicitudes, comites, programasCu
   const asignarComite = async () => {
     const normN = s => (s||"").toLowerCase().trim().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/\s+/g," ");
     const todosComites = [
-      ...COMITES_HABITABILIDAD,
-      ...COMITES_FIJOS.map(c => ({ id: c.codigo, nombre: c.nombre, tipo: c.tipo })),
+      ...comitesFijosVigentes(comites),
       ...(comites||[]).filter(sc => sc.nombre && ![...COMITES_FIJOS, ...COMITES_HABITABILIDAD].some(f => normN(f.nombre) === normN(sc.nombre)))
         .map(sc => ({ id: sc.id, nombre: sc.nombre, tipo: sc.programaId === "csp_urbano" ? "URBANO" : "RURAL" }))
     ];
@@ -6141,8 +6088,7 @@ ${v.profesional_recibio ? `<div class="field"><div class="field-label">Profesion
               {(() => {
                 const normN = s => (s||"").toLowerCase().trim().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/\s+/g," ");
                 const lista = [
-                  ...COMITES_HABITABILIDAD,
-                  ...COMITES_FIJOS.map(c => ({ id: c.codigo, nombre: c.nombre, tipo: c.tipo, codigo: c.codigo })),
+                  ...comitesFijosVigentes(comites),
                   ...(comites||[]).filter(sc => sc.nombre && ![...COMITES_FIJOS, ...COMITES_HABITABILIDAD].some(f => normN(f.nombre) === normN(sc.nombre)))
                     .map(sc => ({ id: sc.id, nombre: sc.nombre, tipo: sc.programaId === "csp_urbano" ? "URBANO" : "RURAL", codigo: null }))
                 ];
@@ -9342,8 +9288,7 @@ function SinComiteView({ personas, comites, solicitudes, programasCustom = [], o
   const normLocal = (v) => (v || "").toString().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
   const rutKey = (v) => (v || "").toString().replace(/[^0-9kK]/g, "").toUpperCase();
   const comitesDisponibles = [
-    ...COMITES_HABITABILIDAD,
-    ...COMITES_FIJOS.map(c => ({ id: c.codigo, codigo: c.codigo, nombre: c.nombre, tipo: c.tipo })),
+    ...comitesFijosVigentes(comites),
     ...(comites || [])
   ];
   const nombreComitePorId = (id) => {
@@ -9988,12 +9933,9 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
   const todosProgramas = combinarProgramas(programasCustom);
   const comitesDestino = deduplicarComitesSistema([
     { id: "__sin_comite__", nombre: "SIN COMITE / QUITAR DE COMITE", tipo: "", programaId: "" },
-    ...COMITES_HABITABILIDAD,
-    ...COMITES_FIJOS.map(c => ({
-      id: c.codigo,
-      nombre: c.nombre,
-      tipo: c.tipo,
-      programaId: c.tipo === "URBANO" ? "csp_urbano" : "csp_rural",
+    ...comitesFijosVigentes(comites).map(c => ({
+      ...c,
+      programaId: c.programaId || (c.tipo === "URBANO" ? "csp_urbano" : "csp_rural"),
     })),
     ...(comites || []),
   ]).filter(c => c.id !== comiteId);
@@ -11041,11 +10983,17 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
 }
 
 // ─── VISTA COMITÉS ────────────────────────────────────────────────────────────
-function ComitesView({ comites, personas, solicitudes, onSaveComites, onVerDetalle, filtroPrograma, programasCustom }) {
+function ComitesView({ comites, personas, solicitudes, onSaveComites, onComiteEliminado, onVerDetalle, filtroPrograma, programasCustom, currentUser }) {
   const [subtab, setSubtab] = useState("gestion");
   const [showModal, setShowModal] = useState(false);
   const [search, setSearch] = useState("");
   const [form, setForm] = useState({ id: "", nombre: "", descripcion: "", tipo: "", programaId: "" });
+  const [comiteEliminar, setComiteEliminar] = useState(null);
+  const [usuarioAdmin, setUsuarioAdmin] = useState("");
+  const [claveAdmin, setClaveAdmin] = useState("");
+  const [errorEliminar, setErrorEliminar] = useState("");
+  const [eliminando, setEliminando] = useState(false);
+  const eliminacionEnCurso = useRef(false);
 
   const [filtroProg, setFiltroProg] = useState(filtroPrograma || "");
   const todosLosProgramas = combinarProgramas(programasCustom);
@@ -11089,13 +11037,48 @@ function ComitesView({ comites, personas, solicitudes, onSaveComites, onVerDetal
     setShowModal(true);
   };
 
-  const eliminar = (e, id) => {
+  const solicitarEliminacion = (e, comite) => {
     e.stopPropagation();
-    const comiteEliminar = comites.find(c => c.id === id) || COMITES_FIJOS.find(c => c.codigo === id);
-    const miembros = personas.filter(p => pertenecePersonaComite(p, comiteEliminar || { id })).length;
-    if (miembros > 0) { alert("No se puede eliminar un comité con integrantes. Reasigne o elimine primero a los integrantes."); return; }
-    const ok = window["confirm"]("Eliminar este comité?");
-    if (ok) onSaveComites(comites.filter(c => c.id !== id));
+    if (personas.some(p => pertenecePersonaComite(p, comite))) {
+      alert("No se puede eliminar un comité con solicitantes activos.");
+      return;
+    }
+    setErrorEliminar("");
+    setUsuarioAdmin(esAdminAppUser(currentUser) ? currentUser.username || "" : "");
+    setClaveAdmin("");
+    setComiteEliminar(comite);
+  };
+
+  const cancelarEliminacion = () => {
+    if (eliminacionEnCurso.current) return;
+    setComiteEliminar(null);
+    setClaveAdmin("");
+    setErrorEliminar("");
+  };
+
+  const confirmarEliminacion = async (e) => {
+    e.preventDefault();
+    if (!comiteEliminar || !usuarioAdmin.trim() || !claveAdmin || eliminacionEnCurso.current) return;
+    eliminacionEnCurso.current = true;
+    setEliminando(true);
+    setErrorEliminar("");
+    try {
+      const { data, error } = await supabase.rpc("eliminar_comite_admin", {
+        p_comite_id: comiteEliminar.id,
+        p_username: usuarioAdmin.trim(),
+        p_password: claveAdmin,
+      });
+      if (error) throw error;
+      if (data?.id !== comiteEliminar.id) throw new Error("El servidor no confirmó la eliminación.");
+      onComiteEliminado(data.id);
+      setComiteEliminar(null);
+    } catch (error) {
+      setErrorEliminar(error.message || "No se pudo eliminar el comité.");
+    } finally {
+      setClaveAdmin("");
+      eliminacionEnCurso.current = false;
+      setEliminando(false);
+    }
   };
 
   const pertenecePersonaComite = (persona, comiteRef = {}) => {
@@ -11162,7 +11145,7 @@ function ComitesView({ comites, personas, solicitudes, onSaveComites, onVerDetal
         ))}
       </div>
 
-      {subtab === "directivas" && <ComitesVivienda comitesSupa={comites} personas={personas} solicitudes={solicitudes} onSaveComites={onSaveComites} />}
+      {subtab === "directivas" && <ComitesVivienda comitesSupa={comites} personas={personas} solicitudes={solicitudes} onSaveComites={onSaveComites} usarComitesBaseSinRegistro={IS_DEMO_MODE} />}
       {subtab === "gestion" && <div>
 
       <div style={{ background: "#fff", borderRadius: 14, border: "1px solid #e8e3de", padding: "22px 26px", marginBottom: 18 }}>
@@ -11234,7 +11217,8 @@ function ComitesView({ comites, personas, solicitudes, onSaveComites, onVerDetal
                     {statusLabel(pctComite)}
                   </div>
                   <button onClick={(e) => editarComite(e, c)} style={{ background: "#EFF6FF", color: "#1e3a5f", border: "1px solid #BFDBFE", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 12, fontWeight: 800 }}>Editar</button>
-                  <button onClick={(e) => eliminar(e, c.id)} style={{ background: "#FEF2F2", color: "#DC2626", border: "none", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 13 }}>X</button>
+                  <button type="button" aria-label={`Eliminar comité ${c.nombre}`} onClick={(e) => solicitarEliminacion(e, c)}
+                    style={{ background: "#FEF2F2", color: "#DC2626", border: "none", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 13 }}>Eliminar</button>
                 </div>
               </div>
               {miembros.length > 0 && (
@@ -11250,6 +11234,33 @@ function ComitesView({ comites, personas, solicitudes, onSaveComites, onVerDetal
         })}
       </div>
       </>
+      )}
+
+      {comiteEliminar && (
+        <Modal title="Eliminar comité" onClose={cancelarEliminacion}>
+          <form onSubmit={confirmarEliminacion} style={{ display: "grid", gap: 12 }}>
+            <p style={{ margin: 0 }}>Confirme la eliminación de <strong>{comiteEliminar.nombre}</strong> con una cuenta de administrador.</p>
+            <label>
+              Usuario administrador
+              <input type="text" value={usuarioAdmin} onChange={e => setUsuarioAdmin(e.target.value)} autoComplete="username"
+                required disabled={eliminando} autoFocus={!usuarioAdmin} style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
+            </label>
+            <label>
+              Clave de administrador
+              <input type="password" value={claveAdmin} onChange={e => setClaveAdmin(e.target.value)} autoComplete="current-password"
+                required disabled={eliminando} autoFocus={Boolean(usuarioAdmin)} style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
+            </label>
+            {errorEliminar && <p role="alert" style={{ margin: 0, color: "#B91C1C" }}>{errorEliminar}</p>}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+              <button type="button" onClick={cancelarEliminacion} disabled={eliminando}
+                style={{ padding: "9px 18px", border: "1px solid #ddd", borderRadius: 8, background: "#fff" }}>Cancelar</button>
+              <button type="submit" disabled={eliminando || !usuarioAdmin.trim() || !claveAdmin}
+                style={{ padding: "9px 18px", border: 0, borderRadius: 8, background: "#B91C1C", color: "#fff", fontWeight: 700 }}>
+                {eliminando ? "Eliminando…" : "Confirmar eliminación"}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {showModal && (
@@ -12860,14 +12871,22 @@ export default function App() {
     // No borrar solicitudes ausentes de la lista local: protege datos en producción multiusuario.
   };
 
-  // Guardar comités en Supabase
+  const retirarComiteEliminado = (id) => {
+    setComites(actuales => actuales.filter(comite => comite.id !== id));
+    const cache = DB.get("serviu_cache_base");
+    if (Array.isArray(cache?.comites)) {
+      DB.set("serviu_cache_base", { ...cache, comites: cache.comites.filter(comite => comite.id !== id) });
+    }
+  };
+
+  // Editar registros existentes sin recrearlos si se eliminaron desde otra sesión.
   const saveComites = async (lista) => {
-    setComites(lista);
-    // No borrar comités ausentes de la lista local: protege datos en producción multiusuario.
+    const anteriores = new Map(comites.map(comite => [comite.id, comite]));
+    const cambios = lista.filter(comite => anteriores.get(comite.id) !== comite);
     try {
-      for (const c of lista) {
-        const { error } = await supabase.from("comites").upsert({
-          id: c.id, nombre: c.nombre, descripcion: c.descripcion || null,
+      for (const c of cambios) {
+        const datos = {
+          nombre: c.nombre, descripcion: c.descripcion || null,
           programa_id: c.programaId || null, fecha_creacion: c.fechaCreacion,
           tipo: c.tipo || null,
           linea_tiempo: normalizarLineaTiempoCsp(c.lineaTiempo || c.linea_tiempo),
@@ -12876,8 +12895,19 @@ export default function App() {
           profesional: c.profesional || null,
           personalidad_juridica: c.pj || c.personalidad_juridica || null,
           vencimiento: c.venc || c.vencimiento || null
-        });
+        };
+        const existente = anteriores.has(c.id);
+        const { data, error } = existente
+          ? await supabase.from("comites").update(datos).eq("id", c.id)
+          : await supabase.from("comites").insert({ id: c.id, ...datos });
         if (error) throw error;
+        if (existente && Array.isArray(data) && !data.length) {
+          retirarComiteEliminado(c.id);
+          throw new Error("El comité ya no está registrado.");
+        }
+        setComites(actuales => existente
+          ? actuales.map(comite => comite.id === c.id ? c : comite)
+          : [...actuales, c]);
       }
       await registrarAuditoria("guardar_comites", "comites", "", { cantidad: lista.length });
       return true;
@@ -13130,7 +13160,7 @@ export default function App() {
         {datosBaseListos && view === "sincomite" && <SinComiteView personas={personas} comites={comites} solicitudes={solicitudes} programasCustom={programasCustom} onSavePersonas={savePersonas} onSaveSolicitudes={saveSolicitudes} onDetail={goDetail} currentUser={currentUser} registrarAuditoria={registrarAuditoria} />}
         {datosBaseListos && view === "dashboard" && <Dashboard personas={personas} solicitudes={solicitudes} comites={comites} programasCustom={programasCustom} onNav={nav} />}
         {datosBaseListos && view === "personas" && <PersonasView personas={personas} solicitudes={solicitudes} comites={comites} onSave={savePersonas} onDetail={goDetail} programasCustom={programasCustom} />}
-        {datosBaseListos && view === "comites" && <ComitesView comites={comites} personas={personas} solicitudes={solicitudes} onSaveComites={saveComites} onVerDetalle={verDetalleComite} filtroPrograma={filtroPrograma} programasCustom={programasCustom} />}
+        {datosBaseListos && view === "comites" && <ComitesView comites={comites} personas={personas} solicitudes={solicitudes} onSaveComites={saveComites} onComiteEliminado={retirarComiteEliminado} onVerDetalle={verDetalleComite} filtroPrograma={filtroPrograma} programasCustom={programasCustom} currentUser={currentUser} />}
         {datosBaseListos && view === "detalleComite" && <DetalleComite comiteId={comiteDetailId} comites={comites} personas={personas} solicitudes={solicitudes} programasCustom={programasCustom} onBack={() => nav("comites")} onSaveComites={saveComites} onSavePersonas={savePersonas} onSaveSolicitudes={saveSolicitudes} onDetail={goDetail} currentUser={currentUser} registrarAuditoria={registrarAuditoria} />}
         {datosBaseListos && view === "programas" && <ProgramasView solicitudes={solicitudes} programasCustom={programasCustom} onAddPrograma={async (prog) => {
           const { data, error } = await supabase.from("programas_custom").insert([{

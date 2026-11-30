@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { buscarComiteBase } from "../utils/comitesRegistro";
 
 const initialComites = [
   { codigo:"gr1R", nombre:"Comité de Vivienda Rural Mi Nuevo Hogar", familias:30, tipo:"Rural", constructora:"Sociedad Constructora Torres Venegas Limitada", profesional:"Priscilla Curín Castro", pj:"P.J. 376054", venc:"Venc. 07/02/2028", directiva:[{rol:"Presidente",nombre:"Juan Pérez González"},{rol:"Secretario",nombre:"Carlos Hernán Paillaleo Paillaleo"},{rol:"Tesorero",nombre:"Elías Fernando Apablaza Riffo"},{rol:"1er Director",nombre:"Juan Carlos Huenchuan Méndez"}]},
@@ -114,7 +115,8 @@ function datosMiembro(persona, rol = "") {
 }
 
 // Fusiona los comités estáticos (con directiva) con los genuinamente nuevos de Supabase
-function mergeConSupa(comitesSupa = []) {
+function mergeConSupa(comitesSupa = [], usarComitesBaseSinRegistro = false) {
+  const registrados = new Set(comitesSupa.map(comite => buscarComiteBase(comite)?.codigo));
   const base = initialComites.map(c => ({ ...c }));
   const nombresBase = new Set(base.map(c => normNombre(c.nombre)));
   let nextRural = base.filter(c => c.tipo === "Rural").length + 1;
@@ -122,7 +124,7 @@ function mergeConSupa(comitesSupa = []) {
 
   comitesSupa.forEach(sc => {
     if (!sc.nombre || !sc.nombre.trim()) return;           // sin nombre → ignorar
-    const alias = codigoAliasComite(sc);
+    const alias = buscarComiteBase(sc)?.codigo || codigoAliasComite(sc);
     const existente = base.find(c => c.codigo === alias || normNombre(c.nombre) === normNombre(sc.nombre));
     if (existente) {
       existente.id = sc.id || existente.id;
@@ -144,7 +146,7 @@ function mergeConSupa(comitesSupa = []) {
     base.push({ codigo, nombre: sc.nombre, familias: 0, tipo, constructora: sc.descripcion || "—", profesional: "—", pj: "—", venc: "—", directiva: [] });
     nombresBase.add(normNombre(sc.nombre));
   });
-  return base;
+  return base.filter(c => usarComitesBaseSinRegistro || !initialComites.some(inicial => inicial.codigo === c.codigo) || registrados.has(c.codigo));
 }
 
 const inp = {
@@ -197,20 +199,20 @@ const styles = {
   memberRow: { display: "grid", gridTemplateColumns: "150px 210px 1fr auto", gap: 8, alignItems: "start", marginBottom: 10, padding: 10, border: "1px solid #e2e8f0", borderRadius: 10, background: "#f8fafc" },
 };
 
-export default function ComitesVivienda({ comitesSupa = [], personas = [], solicitudes = [], onSaveComites }) {
+export default function ComitesVivienda({ comitesSupa = [], personas = [], solicitudes = [], onSaveComites, usarComitesBaseSinRegistro = false }) {
   const [tab, setTab] = useState("todos");
   const [selected, setSelected] = useState(null);
-  const [comites, setComites] = useState(() => mergeConSupa(comitesSupa));
+  const [comites, setComites] = useState(() => mergeConSupa(comitesSupa, usarComitesBaseSinRegistro));
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const panelRef = useRef(null);
 
   // Re-fusionar cuando llegan nuevos comités desde Supabase
   useEffect(() => {
-    setComites(mergeConSupa(comitesSupa));
+    setComites(mergeConSupa(comitesSupa, usarComitesBaseSinRegistro));
     setSelected(null);
     setEditing(null);
-  }, [comitesSupa]);
+  }, [comitesSupa, usarComitesBaseSinRegistro]);
 
   const comitesConFamilias = comites.map(c => ({ ...c, familias: contarFamilias(c, personas, solicitudes) }));
   const filtered = comitesConFamilias.filter(c => tab === "todos" || c.tipo.toLowerCase() === tab);
