@@ -49,4 +49,7 @@ function crearCartaRenuncia(datos, { logoMunicipal, logoVivienda }) {
 </html>`;
 }
 
-module.exports = { crearCartaRenuncia };
+const CARPETA_CARTAS_RENUNCIA = "RenunciasSERVIU/";
+const esCarpetaCartaRenuncia = (carpeta) => String(carpeta || "").startsWith(CARPETA_CARTAS_RENUNCIA);
+
+module.exports = { crearCartaRenuncia, CARPETA_CARTAS_RENUNCIA, esCarpetaCartaRenuncia };

@@ -11,6 +11,8 @@ const { Pool } = require('pg');
 const { S3Client, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, GetObjectCommand, CopyObjectCommand } = require('@aws-sdk/client-s3');
 const JSZip = require('jszip');
 const { personaPerteneceAComite } = require('./src/utils/comitesRegistro');
+const { crearCartaRenuncia, CARPETA_CARTAS_RENUNCIA, esCarpetaCartaRenuncia } = require('./src/utils/cartaRenuncia');
+const { LOGO_MUNI, LOGO_VIVIENDA } = require('./src/utils/logosInstitucionales');
 // (documentos generados en HTML — sin dependencia docx)
 
 const app = express();
@@ -211,6 +213,14 @@ const validarAdmin = (key) => {
     throw err;
   }
 };
+const excluirCartasRenuncia = ` AND NOT starts_with(COALESCE(carpeta, ''), '${CARPETA_CARTAS_RENUNCIA}')`;
+function validarCarpetaDocumentoNormal(archivos) {
+  if (archivos.some(archivo => esCarpetaCartaRenuncia(archivo?.carpeta))) {
+    const error = new Error('Use la sección Carta de renuncia para registrar este documento.');
+    error.status = 403;
+    throw error;
+  }
+}
 // Migración: leer archivos físicos del repo git y guardarlos en PostgreSQL
 async function migrarArchivosGitAPG() {
   if (!pgPool) return;
@@ -664,6 +674,7 @@ async function pgInsert(table, rows = [], { upsert = false } = {}) {
   await ensureRuntimeSchema();
   let lista = Array.isArray(rows) ? rows : [rows];
   if (!lista.length) return [];
+  if (table === 'archivos_solicitante') validarCarpetaDocumentoNormal(lista);
   if (table === 'personas') {
     lista = lista.map(row => {
       if (!Object.prototype.hasOwnProperty.call(row || {}, 'rut')) return row;
@@ -692,10 +703,13 @@ async function pgInsert(table, rows = [], { upsert = false } = {}) {
     });
     return `(${placeholders.join(', ')})`;
   }).join(', ');
+  const permitirArchivoNormal = table === 'archivos_solicitante'
+    ? ` WHERE NOT starts_with(COALESCE(archivos_solicitante.carpeta, ''), '${CARPETA_CARTAS_RENUNCIA}')`
+    : '';
   const updateSql = upsert && keys.includes('id')
     ? ` ON CONFLICT (id) DO UPDATE SET ${keys.filter(k => k !== 'id').map(k => `${quoteIdent(k)} = EXCLUDED.${quoteIdent(k)}`).join(', ')}`
     : '';
-  const sql = `INSERT INTO ${quoteIdent(table)} (${keys.map(quoteIdent).join(', ')}) VALUES ${valueSql}${updateSql} RETURNING *`;
+  const sql = `INSERT INTO ${quoteIdent(table)} (${keys.map(quoteIdent).join(', ')}) VALUES ${valueSql}${updateSql ? updateSql + permitirArchivoNormal : ''} RETURNING *`;
   const { rows: inserted } = await requirePg().query(sql, values);
   return inserted;
 }
@@ -706,6 +720,7 @@ async function pgUpdate(table, filtros = [], valuesObj = {}) {
   validarTabla(table);
   await ensureRuntimeSchema();
   if (!filtros.length) throw new Error('Update sin filtros bloqueado.');
+  if (table === 'archivos_solicitante') validarCarpetaDocumentoNormal([valuesObj]);
   const keys = Object.keys(valuesObj || {});
   if (!keys.length) return [];
   const values = [];
@@ -716,6 +731,7 @@ async function pgUpdate(table, filtros = [], valuesObj = {}) {
   }).join(', ');
   let sql = `UPDATE ${quoteIdent(table)} SET ${setSql}`;
   sql += whereSql(filtros, values);
+  if (table === 'archivos_solicitante') sql += excluirCartasRenuncia;
   sql += ' RETURNING *';
   const { rows } = await requirePg().query(sql, values);
   return rows;
@@ -729,6 +745,7 @@ async function pgDelete(table, filtros = []) {
   const values = [];
   let sql = `DELETE FROM ${quoteIdent(table)}`;
   sql += whereSql(filtros, values);
+  if (table === 'archivos_solicitante') sql += excluirCartasRenuncia;
   sql += ' RETURNING *';
   const { rows } = await requirePg().query(sql, values);
   return rows;
@@ -966,6 +983,7 @@ const sincronizarDocumentosSolicitudR2 = async (solicitud = {}, codigosOrigen = 
 app.post('/api/archivo-base64', async (req, res) => {
   try {
     const { persona_id, nombre, carpeta, data_url, mime_type, programa_id, codigo_comite, comite } = req.body || {};
+    validarCarpetaDocumentoNormal([{ carpeta }]);
     if (!persona_id || !nombre || !data_url) {
       return res.status(400).json({ error: 'Faltan campos: persona_id, nombre, data_url' });
     }
@@ -1048,7 +1066,7 @@ app.post('/api/archivo-base64', async (req, res) => {
     });
   } catch(e) {
     console.error('[archivo-base64] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 
@@ -1520,6 +1538,9 @@ async function autenticarAdministrador(conexion, usuario, clave, bloquearCuenta 
   return admin;
 }
 
+const CARTA_RENUNCIA_ORIGINAL = 'Carta de renuncia.html';
+const CARTA_RENUNCIA_FIRMADA = 'Carta de renuncia firmada.pdf';
+
 async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comiteId, p_admin_key: clave }) {
   if (typeof personaId !== 'string' || !personaId.trim() ||
       typeof comiteId !== 'string' || !comiteId.trim()) {
@@ -1549,14 +1570,101 @@ async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comite
     err.status = 422;
     throw err;
   }
-  return {
+  const carta = {
     nombre: datos.nombre.trim(), rut: formatRut(datos.rut), direccion: datos.direccion.trim(),
     comuna: datos.comuna?.trim() || '', comite: datos.carta_comite_nombre.trim(),
     fecha: new Intl.DateTimeFormat('es-CL', {
       dateStyle: 'long', timeZone: 'America/Santiago',
     }).format(new Date()),
   };
+  const html = crearCartaRenuncia(carta, { logoMunicipal: LOGO_MUNI, logoVivienda: LOGO_VIVIENDA });
+  const carpeta = CARPETA_CARTAS_RENUNCIA + comiteId;
+  const id = archivoRegistroId(personaId, carpeta, CARTA_RENUNCIA_ORIGINAL);
+  const dataUrl = 'data:text/html;base64,' + Buffer.from(html, 'utf8').toString('base64');
+  const conexion = requirePg();
+  await conexion.query(
+    `INSERT INTO archivos_solicitante (id, persona_id, carpeta, nombre, data_url, mime_type)
+     VALUES ($1, $2, $3, $4, $5, 'text/html') ON CONFLICT (id) DO NOTHING`,
+    [id, personaId, carpeta, CARTA_RENUNCIA_ORIGINAL, dataUrl]
+  );
+  const { rows: [guardada] } = await conexion.query(
+    'SELECT data_url FROM archivos_solicitante WHERE id = $1 AND persona_id = $2 AND carpeta = $3',
+    [id, personaId, carpeta]
+  );
+  if (!guardada?.data_url) throw new Error('No se pudo abrir la carta guardada.');
+  return { html: dataUrlABuffer(guardada.data_url).toString('utf8') };
 }
+
+app.get('/api/cartas-renuncia/:personaId', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const { rows } = await requirePg().query(
+      `SELECT substring(a.carpeta FROM length($2::text) + 1) AS comite_id, c.nombre AS comite,
+              EXISTS (SELECT 1 FROM archivos_solicitante f WHERE f.persona_id = a.persona_id
+                AND f.carpeta = a.carpeta AND f.nombre = $4 AND f.data_url IS NOT NULL) AS firmada
+       FROM archivos_solicitante a LEFT JOIN comites c ON a.carpeta = $2 || c.id
+       WHERE a.persona_id = $1 AND starts_with(a.carpeta, $2) AND a.nombre = $3
+         AND a.data_url IS NOT NULL
+       ORDER BY c.nombre, a.carpeta`,
+      [req.params.personaId, CARPETA_CARTAS_RENUNCIA, CARTA_RENUNCIA_ORIGINAL, CARTA_RENUNCIA_FIRMADA]
+    );
+    res.json({ ok: true, data: rows });
+  } catch (error) {
+    res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
+
+app.get('/api/cartas-renuncia/:personaId/:comiteId/:version', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { personaId, comiteId, version } = req.params;
+  if (!['original', 'firmada'].includes(version)) return res.sendStatus(404);
+  const original = version === 'original';
+  const nombre = original ? CARTA_RENUNCIA_ORIGINAL : CARTA_RENUNCIA_FIRMADA;
+  try {
+    const { rows: [archivo] } = await requirePg().query(
+      'SELECT data_url FROM archivos_solicitante WHERE persona_id = $1 AND carpeta = $2 AND nombre = $3',
+      [personaId, CARPETA_CARTAS_RENUNCIA + comiteId, nombre]
+    );
+    if (!archivo?.data_url) return res.sendStatus(404);
+    if (original) res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'");
+    res.setHeader('Content-Disposition', `inline; filename="${nombre}"`);
+    res.type(original ? 'html' : 'pdf').send(dataUrlABuffer(archivo.data_url));
+  } catch (error) {
+    res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
+
+app.post('/api/cartas-renuncia/:personaId/:comiteId/firmada', async (req, res) => {
+  const { personaId, comiteId } = req.params;
+  const { data_url: dataUrl } = req.body || {};
+  const maxBytes = 15 * 1024 * 1024;
+  if (typeof dataUrl !== 'string' || dataUrl.length > Math.ceil(maxBytes / 3) * 4 + 64 ||
+      !dataUrl.startsWith('data:application/pdf;base64,')) {
+    return res.status(400).json({ ok: false, error: 'Adjunte la carta firmada en PDF, de hasta 15 MB.' });
+  }
+  const documento = dataUrlABuffer(dataUrl);
+  if (documento.length > maxBytes || documento.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    return res.status(400).json({ ok: false, error: 'El archivo adjunto no es un PDF válido de hasta 15 MB.' });
+  }
+  const carpeta = CARPETA_CARTAS_RENUNCIA + comiteId;
+  try {
+    const { rowCount } = await requirePg().query(
+      `INSERT INTO archivos_solicitante (id, persona_id, carpeta, nombre, data_url, mime_type)
+       SELECT $1, a.persona_id, a.carpeta, $4, $5, 'application/pdf'
+       FROM archivos_solicitante a WHERE a.persona_id = $2 AND a.carpeta = $3 AND a.nombre = $6
+         AND a.data_url IS NOT NULL
+       ON CONFLICT (id) DO NOTHING`,
+      [archivoRegistroId(personaId, carpeta, CARTA_RENUNCIA_FIRMADA), personaId, carpeta,
+        CARTA_RENUNCIA_FIRMADA, dataUrl, CARTA_RENUNCIA_ORIGINAL]
+    );
+    if (!rowCount) {
+      return res.status(409).json({ ok: false, error: 'La carta no está activa o ya se recibió su versión firmada.' });
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
 
 async function eliminarComiteAdmin({ p_comite_id: id, p_username: usuario, p_password: clave }) {
   if (typeof id !== 'string' || !id.trim()) {
@@ -3071,6 +3179,7 @@ app.post('/carpeta/{*path}', (req, res) => {
 app.post('/subir/{*path}', upload.single('archivo'), async (req, res) => {
   try {
     const carpetaRel = getWildcard(req);
+    validarCarpetaDocumentoNormal([{ carpeta: carpetaRel }]);
     const nombre = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
     const mimeType = req.file.mimetype || 'application/octet-stream';
     const dataUrl = 'data:' + mimeType + ';base64,' + req.file.buffer.toString('base64');
@@ -3111,7 +3220,7 @@ app.post('/subir/{*path}', upload.single('archivo'), async (req, res) => {
     res.json({ ok: true, nombre });
   } catch(e) {
     console.error('[subir] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 
