@@ -1498,10 +1498,70 @@ app.post('/api/zip-documentos', async (req, res) => {
   }
 });
 
-async function eliminarComiteAdmin({ p_comite_id: id, p_username: usuario, p_password: clave }) {
-  if (typeof id !== 'string' || !id.trim() || typeof usuario !== 'string' ||
-      !usuario.trim() || typeof clave !== 'string' || !clave) {
+async function autenticarAdministrador(conexion, usuario, clave, bloquearCuenta = false) {
+  if (typeof usuario !== 'string' || !usuario.trim() || typeof clave !== 'string' || !clave) {
     const err = new Error('Ingrese el usuario y la clave de administrador.');
+    err.status = 400;
+    throw err;
+  }
+  const { rows: [admin] } = await conexion.query(
+    `SELECT id, nombre FROM app_users
+     WHERE lower(username) = lower(trim($1)) AND activo = true AND rol = 'admin'
+       AND debe_cambiar_clave = false
+       AND password_hash = encode(digest(password_salt || $2, 'sha256'), 'hex')
+     ${bloquearCuenta ? 'FOR SHARE' : ''}`,
+    [usuario, clave]
+  );
+  if (!admin) {
+    const err = new Error('Usuario o clave de administrador incorrectos.');
+    err.status = 403;
+    throw err;
+  }
+  return admin;
+}
+
+async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comiteId, p_username: usuario, p_password: clave }) {
+  if (typeof personaId !== 'string' || !personaId.trim() ||
+      typeof comiteId !== 'string' || !comiteId.trim()) {
+    const err = new Error('Seleccione un solicitante y su comité.');
+    err.status = 400;
+    throw err;
+  }
+  const conexion = requirePg();
+  await autenticarAdministrador(conexion, usuario, clave);
+  const { rows: [datos] } = await conexion.query(
+    `SELECT p.id, p.nombre, p.rut, p.direccion, p.comuna, p.comite_id, p.comite, p.observaciones,
+            c.id AS carta_comite_id, c.nombre AS carta_comite_nombre, c.programa_id,
+            ARRAY(SELECT json_build_object('persona_id', s.persona_id, 'programa_id', s.programa_id,
+                          'codigo_comite', s.codigo_comite, 'comite', s.comite)
+                  FROM solicitudes s WHERE s.persona_id = p.id) AS solicitudes
+     FROM personas p CROSS JOIN comites c WHERE p.id = $1 AND c.id = $2`,
+    [personaId, comiteId]
+  );
+  if (!datos || !personaPerteneceAComite(datos, {
+    id: datos.carta_comite_id, nombre: datos.carta_comite_nombre, programa_id: datos.programa_id,
+  }, datos.solicitudes)) {
+    const err = new Error('El solicitante no está registrado en este comité. Actualice el listado.');
+    err.status = 409;
+    throw err;
+  }
+  if (!datos.nombre?.trim() || !validarRutServidor(datos.rut) || !datos.direccion?.trim() || !datos.carta_comite_nombre?.trim()) {
+    const err = new Error('Para generar la carta, revise que estén registrados el nombre, el RUT válido, el domicilio y el nombre del comité.');
+    err.status = 422;
+    throw err;
+  }
+  return {
+    nombre: datos.nombre.trim(), rut: formatRut(datos.rut), direccion: datos.direccion.trim(),
+    comuna: datos.comuna?.trim() || '', comite: datos.carta_comite_nombre.trim(),
+    fecha: new Intl.DateTimeFormat('es-CL', {
+      dateStyle: 'long', timeZone: 'America/Santiago',
+    }).format(new Date()),
+  };
+}
+
+async function eliminarComiteAdmin({ p_comite_id: id, p_username: usuario, p_password: clave }) {
+  if (typeof id !== 'string' || !id.trim()) {
+    const err = new Error('Seleccione el comité que desea eliminar.');
     err.status = 400;
     throw err;
   }
@@ -1510,19 +1570,7 @@ async function eliminarComiteAdmin({ p_comite_id: id, p_username: usuario, p_pas
   try {
     await cliente.query('BEGIN');
     await cliente.query("SET LOCAL lock_timeout = '5s'");
-    const { rows: [admin] } = await cliente.query(
-      `SELECT id, nombre FROM app_users
-       WHERE lower(username) = lower(trim($1)) AND activo = true AND rol = 'admin'
-         AND debe_cambiar_clave = false
-         AND password_hash = encode(digest(password_salt || $2, 'sha256'), 'hex')
-       FOR SHARE`,
-      [usuario, clave]
-    );
-    if (!admin) {
-      const err = new Error('Usuario o clave de administrador incorrectos.');
-      err.status = 403;
-      throw err;
-    }
+    const admin = await autenticarAdministrador(cliente, usuario, clave, true);
     // Mantener estable la membresía hasta confirmar la eliminación.
     await cliente.query('LOCK TABLE personas, solicitudes IN SHARE MODE');
     const { rows: [comite] } = await cliente.query('SELECT * FROM comites WHERE id = $1 FOR UPDATE', [id]);
@@ -1559,6 +1607,11 @@ app.post('/api/rpc/:fn', async (req, res) => {
   try {
     const fn = req.params.fn;
     const body = req.body || {};
+    if (fn === 'datos_carta_renuncia') {
+      res.setHeader('Cache-Control', 'no-store');
+      const data = await datosCartaRenuncia(body);
+      return res.json({ ok: true, data });
+    }
     if (fn === 'eliminar_comite_admin') {
       const data = await eliminarComiteAdmin(body);
       return res.json({ ok: true, data });

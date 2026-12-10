@@ -6,6 +6,7 @@ import SiguientePaso from "./components/SiguientePaso";
 import RevisionAbogadoPanel from "./components/RevisionAbogadoPanel";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import JSZip from "jszip";
+import { crearCartaRenuncia } from "./utils/cartaRenuncia";
 import { COMITES_FIJOS, COMITES_HABITABILIDAD, buscarComiteBase, normComiteComparar, personaPerteneceAComite } from "./utils/comitesRegistro";
 import {
   COMITE_DESMARQUE,
@@ -1660,6 +1661,99 @@ function Modal({ title, onClose, children }) {
         <div style={{ fontWeight: 800, fontSize: 20, color: "#1e3a5f", marginBottom: 22 }}>{title}</div>
         {children}
       </div>
+    </div>
+  );
+}
+
+function BotonCartaRenuncia({ persona, comite, currentUser }) {
+  const [abierto, setAbierto] = useState(false);
+  const [usuario, setUsuario] = useState("");
+  const [clave, setClave] = useState("");
+  const [carta, setCarta] = useState("");
+  const [error, setError] = useState("");
+  const [procesando, setProcesando] = useState(false);
+  const vistaCarta = useRef(null);
+
+  const cerrar = () => {
+    if (procesando) return;
+    setAbierto(false);
+    setUsuario("");
+    setClave("");
+    setCarta("");
+    setError("");
+  };
+
+  const generar = async (e) => {
+    e.preventDefault();
+    if (!usuario.trim() || !clave || procesando) return;
+    setProcesando(true);
+    setError("");
+    const credencial = clave;
+    setClave("");
+    try {
+      const { data, error: errorServidor } = await supabase.rpc("datos_carta_renuncia", {
+        p_persona_id: persona.id,
+        p_comite_id: comite.id,
+        p_username: usuario.trim(),
+        p_password: credencial,
+      });
+      if (errorServidor) throw errorServidor;
+      if (!data?.nombre || !data?.rut || !data?.direccion || !data?.comite || !data?.fecha) {
+        throw new Error("El servidor no devolvió los datos de la carta.");
+      }
+      setCarta(crearCartaRenuncia(data, { logoMunicipal: LOGO_MUNI, logoVivienda: LOGO_VIVIENDA }));
+    } catch (err) {
+      setError(err.message || "No se pudo generar la carta.");
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  if (!persona?.id || !comite?.id || IS_DEMO_MODE) return null;
+  const estiloBoton = { padding: "7px 12px", border: "1px solid #BFDBFE", borderRadius: 8, background: "#EFF6FF", color: "#1e3a5f", fontSize: 12, fontWeight: 700, cursor: "pointer" };
+  return (
+    <div onClick={e => e.stopPropagation()}>
+      <button type="button" style={estiloBoton} onClick={() => {
+        setUsuario(esAdminAppUser(currentUser) ? currentUser.username || "" : "");
+        setAbierto(true);
+      }}>Carta de renuncia</button>
+      {abierto && (
+        <Modal title="Carta de renuncia" onClose={cerrar}>
+          {carta ? (
+            <>
+              <iframe ref={vistaCarta} title="Vista previa de la carta de renuncia" srcDoc={carta}
+                sandbox="allow-same-origin allow-modals" style={{ width: "100%", height: "48vh", border: "1px solid #ddd" }} />
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+                <button type="button" style={estiloBoton} onClick={cerrar}>Cerrar</button>
+                <button type="button" style={estiloBoton} onClick={() => vistaCarta.current?.contentWindow?.print()}>
+                  Imprimir / Guardar PDF
+                </button>
+              </div>
+            </>
+          ) : (
+            <form onSubmit={generar} style={{ display: "grid", gap: 12 }}>
+              <p style={{ margin: 0 }}><strong>{persona.nombre}</strong><br />{comite.nombre}</p>
+              <label>
+                Usuario administrador
+                <input type="text" value={usuario} onChange={e => setUsuario(e.target.value)} autoComplete="username"
+                  required disabled={procesando} autoFocus={!usuario} style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
+              </label>
+              <label>
+                Clave de administrador
+                <input type="password" value={clave} onChange={e => setClave(e.target.value)} autoComplete="current-password"
+                  required disabled={procesando} autoFocus={Boolean(usuario)} style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
+              </label>
+              {error && <p role="alert" style={{ margin: 0, color: "#B91C1C" }}>{error}</p>}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" style={estiloBoton} disabled={procesando} onClick={cerrar}>Cancelar</button>
+                <button type="submit" style={estiloBoton} disabled={procesando || !usuario.trim() || !clave}>
+                  {procesando ? "Validando…" : "Generar carta"}
+                </button>
+              </div>
+            </form>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }
@@ -4374,6 +4468,8 @@ ${v.profesional_recibio ? `<div class="field"><div class="field-label">Profesion
   if (!persona) return null;
 
   const comite = comites.find(c => c.id === persona.comiteId);
+  const comitesCartaRenuncia = comite ? [comite] : comites.filter(c => personaPerteneceAComite(persona, c, misSols));
+  const comiteCartaRenuncia = comitesCartaRenuncia.length === 1 ? comitesCartaRenuncia[0] : null;
   const nombreComiteSolicitud = (sol = {}) => {
     const codigo = sol.codigoComite || sol.codigo_comite || "";
     const encontrado = codigo ? comites.find(c => c.id === codigo || c.codigo === codigo) : null;
@@ -6285,6 +6381,7 @@ ${v.profesional_recibio ? `<div class="field"><div class="field-label">Profesion
             <div style={{ fontSize: 12, color: "#888" }}>Carpeta: {carpeta}</div>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <BotonCartaRenuncia persona={persona} comite={comiteCartaRenuncia} currentUser={currentUser} />
             {persona && persona.comiteId === "comite_desmarque" && (
               <>
                 <button onClick={() => { setInformeSubsidioTexto(persona.anio_subsidio || ""); setShowModalInformeJACC(true); }} style={{ background: "#166534", color: "#fff", border: "none", borderRadius: 9, padding: "9px 14px", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>📋 Generar Informe JACC</button>
@@ -9943,6 +10040,8 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
 
   if (!comite) return null;
 
+  const comiteRegistrado = comites.find(c => c.id === comite.id) ||
+    comites.find(c => buscarComiteBase(c)?.codigo === comite.id);
   const esComiteDesmarque = comiteId === "comite_desmarque" || comite.programaId === "habitabilidad" || /DESMARQUE/i.test(comite.nombre || "");
   const todosProgramas = combinarProgramas(programasCustom);
   const comitesDestino = deduplicarComitesSistema([
@@ -10791,6 +10890,7 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
                   style={{ background: desmarcadoBloqueado ? "#FFF7ED" : "#EFF6FF", color: desmarcadoBloqueado ? "#C2410C" : "#1D4ED8", border: "1px solid " + (desmarcadoBloqueado ? "#FDBA74" : "#BFDBFE"), borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 12, fontWeight: 700 }}>
                   {desmarcadoBloqueado ? "Mover (admin)" : "Mover"}
                 </button>
+                <BotonCartaRenuncia persona={p} comite={comiteRegistrado} currentUser={currentUser} />
               </div>
             </div>
           );
