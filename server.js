@@ -1520,16 +1520,15 @@ async function autenticarAdministrador(conexion, usuario, clave, bloquearCuenta 
   return admin;
 }
 
-async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comiteId, p_username: usuario, p_password: clave }) {
+async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comiteId, p_admin_key: clave }) {
   if (typeof personaId !== 'string' || !personaId.trim() ||
       typeof comiteId !== 'string' || !comiteId.trim()) {
     const err = new Error('Seleccione un solicitante y su comité.');
     err.status = 400;
     throw err;
   }
-  const conexion = requirePg();
-  await autenticarAdministrador(conexion, usuario, clave);
-  const { rows: [datos] } = await conexion.query(
+  validarAdmin(clave);
+  const { rows: [datos] } = await requirePg().query(
     `SELECT p.id, p.nombre, p.rut, p.direccion, p.comuna, p.comite_id, p.comite, p.observaciones,
             c.id AS carta_comite_id, c.nombre AS carta_comite_nombre, c.programa_id,
             ARRAY(SELECT json_build_object('persona_id', s.persona_id, 'programa_id', s.programa_id,

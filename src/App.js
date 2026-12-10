@@ -1665,9 +1665,8 @@ function Modal({ title, onClose, children }) {
   );
 }
 
-function BotonCartaRenuncia({ persona, comite, currentUser }) {
+function BotonCartaRenuncia({ persona, comite }) {
   const [abierto, setAbierto] = useState(false);
-  const [usuario, setUsuario] = useState("");
   const [clave, setClave] = useState("");
   const [carta, setCarta] = useState("");
   const [error, setError] = useState("");
@@ -1677,7 +1676,6 @@ function BotonCartaRenuncia({ persona, comite, currentUser }) {
   const cerrar = () => {
     if (procesando) return;
     setAbierto(false);
-    setUsuario("");
     setClave("");
     setCarta("");
     setError("");
@@ -1685,7 +1683,7 @@ function BotonCartaRenuncia({ persona, comite, currentUser }) {
 
   const generar = async (e) => {
     e.preventDefault();
-    if (!usuario.trim() || !clave || procesando) return;
+    if (!clave || procesando) return;
     setProcesando(true);
     setError("");
     const credencial = clave;
@@ -1694,8 +1692,7 @@ function BotonCartaRenuncia({ persona, comite, currentUser }) {
       const { data, error: errorServidor } = await supabase.rpc("datos_carta_renuncia", {
         p_persona_id: persona.id,
         p_comite_id: comite.id,
-        p_username: usuario.trim(),
-        p_password: credencial,
+        p_admin_key: credencial,
       });
       if (errorServidor) throw errorServidor;
       if (!data?.nombre || !data?.rut || !data?.direccion || !data?.comite || !data?.fecha) {
@@ -1713,10 +1710,7 @@ function BotonCartaRenuncia({ persona, comite, currentUser }) {
   const estiloBoton = { padding: "7px 12px", border: "1px solid #BFDBFE", borderRadius: 8, background: "#EFF6FF", color: "#1e3a5f", fontSize: 12, fontWeight: 700, cursor: "pointer" };
   return (
     <div onClick={e => e.stopPropagation()}>
-      <button type="button" style={estiloBoton} onClick={() => {
-        setUsuario(esAdminAppUser(currentUser) ? currentUser.username || "" : "");
-        setAbierto(true);
-      }}>Carta de renuncia</button>
+      <button type="button" style={estiloBoton} onClick={() => setAbierto(true)}>Carta de renuncia</button>
       {abierto && (
         <Modal title="Carta de renuncia" onClose={cerrar}>
           {carta ? (
@@ -1734,19 +1728,14 @@ function BotonCartaRenuncia({ persona, comite, currentUser }) {
             <form onSubmit={generar} style={{ display: "grid", gap: 12 }}>
               <p style={{ margin: 0 }}><strong>{persona.nombre}</strong><br />{comite.nombre}</p>
               <label>
-                Usuario administrador
-                <input type="text" value={usuario} onChange={e => setUsuario(e.target.value)} autoComplete="username"
-                  required disabled={procesando} autoFocus={!usuario} style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
-              </label>
-              <label>
-                Clave de administrador
-                <input type="password" value={clave} onChange={e => setClave(e.target.value)} autoComplete="current-password"
-                  required disabled={procesando} autoFocus={Boolean(usuario)} style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
+                Clave general del administrador
+                <input type="password" value={clave} onChange={e => setClave(e.target.value)} autoComplete="off"
+                  required disabled={procesando} autoFocus style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
               </label>
               {error && <p role="alert" style={{ margin: 0, color: "#B91C1C" }}>{error}</p>}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                 <button type="button" style={estiloBoton} disabled={procesando} onClick={cerrar}>Cancelar</button>
-                <button type="submit" style={estiloBoton} disabled={procesando || !usuario.trim() || !clave}>
+                <button type="submit" style={estiloBoton} disabled={procesando || !clave}>
                   {procesando ? "Validando…" : "Generar carta"}
                 </button>
               </div>
@@ -6381,7 +6370,7 @@ ${v.profesional_recibio ? `<div class="field"><div class="field-label">Profesion
             <div style={{ fontSize: 12, color: "#888" }}>Carpeta: {carpeta}</div>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <BotonCartaRenuncia persona={persona} comite={comiteCartaRenuncia} currentUser={currentUser} />
+            <BotonCartaRenuncia persona={persona} comite={comiteCartaRenuncia} />
             {persona && persona.comiteId === "comite_desmarque" && (
               <>
                 <button onClick={() => { setInformeSubsidioTexto(persona.anio_subsidio || ""); setShowModalInformeJACC(true); }} style={{ background: "#166534", color: "#fff", border: "none", borderRadius: 9, padding: "9px 14px", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>📋 Generar Informe JACC</button>
@@ -10890,7 +10879,7 @@ function DetalleComite({ comiteId, comites, personas, solicitudes, programasCust
                   style={{ background: desmarcadoBloqueado ? "#FFF7ED" : "#EFF6FF", color: desmarcadoBloqueado ? "#C2410C" : "#1D4ED8", border: "1px solid " + (desmarcadoBloqueado ? "#FDBA74" : "#BFDBFE"), borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontSize: 12, fontWeight: 700 }}>
                   {desmarcadoBloqueado ? "Mover (admin)" : "Mover"}
                 </button>
-                <BotonCartaRenuncia persona={p} comite={comiteRegistrado} currentUser={currentUser} />
+                <BotonCartaRenuncia persona={p} comite={comiteRegistrado} />
               </div>
             </div>
           );
