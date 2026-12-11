@@ -7,6 +7,7 @@ const revisionAbogadoPath = path.join(root, "src", "components", "RevisionAbogad
 const informesPath = path.join(root, "src", "components", "InformesView.jsx");
 const serverPath = path.join(root, "server.js");
 const pkgPath = path.join(root, "package.json");
+const { personaPerteneceAComite } = require("../src/utils/comitesRegistro");
 
 const read = (file) => fs.readFileSync(file, "utf8");
 
@@ -100,7 +101,13 @@ function main() {
   ok("Linea de tiempo CSP exige modificar antes de guardar", contains(app, "Modificar línea de tiempo") && contains(app, "¿Está seguro de guardar los cambios de la línea de tiempo"));
   ok("Nombre de solicitante se normaliza en mayusculas", contains(app, "normalizarNombreSolicitante") && contains(app, "APELLIDOS PRIMERO, LUEGO NOMBRES"));
   ok("Editar ficha desmarque actualiza nombre en solicitudes activas", contains(app, "solicitudesRenombradas") && contains(app, "persona_nombre: nombreNormalizado"));
-  ok("Comite desmarque incluye solicitudes habitabilidad aunque falte comite_id", contains(app, "esComiteDesmarqueRef") && contains(app, "(s.programaId || s.programa_id) === \"habitabilidad\""));
+  const comiteDesmarque = { id: "comite_desmarque", nombre: "DESMARQUE DE VIVIENDA", programa_id: "habitabilidad" };
+  const solicitudDesmarque = [{ persona_id: "p1", programa_id: "habitabilidad" }];
+  ok("Comite desmarque incluye solicitud de habitabilidad sin asignacion y respeta comite actual",
+    personaPerteneceAComite({ id: "p1" }, comiteDesmarque, solicitudDesmarque) &&
+    !personaPerteneceAComite({ id: "p2" }, comiteDesmarque, solicitudDesmarque) &&
+    !personaPerteneceAComite({ id: "p1", comite_id: "gr3R" }, comiteDesmarque, solicitudDesmarque) &&
+    !personaPerteneceAComite({ id: "p1", observaciones: "Cambio de comité/programa: DESMARQUE DE VIVIENDA -> SIN COMITE / QUITAR DE COMITE. Motivo: retiro" }, comiteDesmarque, solicitudDesmarque));
   ok("Nuevo solicitante con comite crea solicitud desde flujo unico", contains(app, "crear_solicitud_automatica") && !contains(app, "programaComite && [\"csp_rural\", \"csp_urbano\"].includes(programaComite.id)"));
   ok("Repara solicitudes activas faltantes sin borrar existentes", contains(app, "repararSolicitudesActivasFaltantes") && contains(app, "solicitudActivaEsperada") && contains(app, "/api/db/solicitudes/insert") && contains(app, "normalExistente"));
   ok("Insercion automatica consulta Render para evitar duplicados", contains(app, "existeSolicitudProgramaEnRender") && contains(app, "eq[persona_id]") && contains(app, "eq[programa_id]") && contains(app, "!solExistenteRender?.id"));

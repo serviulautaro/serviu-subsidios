@@ -33,6 +33,21 @@ const referenciasComite = (comite = {}) => {
   return [comite.id, comite.codigo, base?.codigo, base?.idRegistro].filter(Boolean).map(String);
 };
 
+// Los traslados se guardan como líneas cronológicas en las observaciones.
+const comitesAnteriores = (observaciones = "") => String(observaciones).split("\n")
+  .map(linea => linea.match(/Cambio de comité\/programa:\s*(.*?)\s*->\s*(.*?)\. Motivo:/i))
+  .filter(Boolean)
+  .map(coincidencia => coincidencia[1].trim())
+  .filter(nombre => nombre && normComiteComparar(nombre) !== normComiteComparar("SIN COMITE / QUITAR DE COMITE"));
+
+const personaEstuvoEnComite = (persona = {}, comite = {}) => {
+  const nombre = normComiteComparar(comite.nombre);
+  const base = buscarComiteBase(comite);
+  return comitesAnteriores(persona.observaciones).some(anterior =>
+    normComiteComparar(anterior) === nombre ||
+    (base && buscarComiteBase({ nombre: anterior }) === base));
+};
+
 const personaPerteneceAComite = (persona = {}, comite = {}, solicitudes = []) => {
   const refs = referenciasComite(comite);
   const nombreComite = normComiteComparar(comite.nombre);
@@ -57,4 +72,4 @@ const personaPerteneceAComite = (persona = {}, comite = {}, solicitudes = []) =>
   );
 };
 
-module.exports = { COMITES_FIJOS, COMITES_HABITABILIDAD, buscarComiteBase, normComiteComparar, personaPerteneceAComite };
+module.exports = { COMITES_FIJOS, COMITES_HABITABILIDAD, buscarComiteBase, normComiteComparar, personaPerteneceAComite, comitesAnteriores, personaEstuvoEnComite };

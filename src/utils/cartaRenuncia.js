@@ -3,7 +3,7 @@ const escaparHtml = (valor) => String(valor ?? "").replace(/[&<>"']/g, caracter 
 })[caracter]);
 
 function crearCartaRenuncia(datos, { logoMunicipal, logoVivienda }) {
-  const { nombre, rut, direccion, comuna, comite, fecha } = Object.fromEntries(
+  const { nombre, rut, direccion, comuna, comite, fecha, causal } = Object.fromEntries(
     Object.entries(datos).map(([campo, valor]) => [campo, escaparHtml(valor)])
   );
   const domicilio = comuna ? `${direccion}, comuna de ${comuna}` : direccion;
@@ -35,7 +35,8 @@ function crearCartaRenuncia(datos, { logoMunicipal, logoVivienda }) {
       <img src="${escaparHtml(logoVivienda)}" alt="Unidad de Vivienda de Lautaro">
     </header>
     <h1>CARTA DE RENUNCIA</h1>
-    <p>Yo, <strong>${nombre}</strong>, RUT <strong>${rut}</strong>, con domicilio en ${domicilio}, presento mi renuncia por motivos personales como integrante del comité <strong>${comite}</strong>, en el marco del programa <strong>D.S. 49, Construcción en Sitio Propio</strong>, gestionado por la Entidad Patrocinante <strong>Ilustre Municipalidad de Lautaro</strong>.</p>
+    <p>Yo, <strong>${nombre}</strong>, RUT <strong>${rut}</strong>, con domicilio en ${domicilio}, presento mi renuncia como integrante del comité <strong>${comite}</strong>, en el marco del programa <strong>D.S. 49, Construcción en Sitio Propio</strong>, gestionado por la Entidad Patrocinante <strong>Ilustre Municipalidad de Lautaro</strong>.</p>
+    ${causal ? `<p>Motivo de la renuncia: ${causal}</p>` : '<p>La renuncia se presenta por motivos personales.</p>'}
     <p>Agradezco de antemano la oportunidad de haber participado.</p>
     <section class="cierre" aria-label="Fecha y firma">
       <p>Lautaro, ${fecha}.</p>

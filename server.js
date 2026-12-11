@@ -10,7 +10,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { Pool } = require('pg');
 const { S3Client, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, GetObjectCommand, CopyObjectCommand } = require('@aws-sdk/client-s3');
 const JSZip = require('jszip');
-const { personaPerteneceAComite } = require('./src/utils/comitesRegistro');
+const { personaPerteneceAComite, personaEstuvoEnComite, comitesAnteriores } = require('./src/utils/comitesRegistro');
 const { crearCartaRenuncia, CARPETA_CARTAS_RENUNCIA, esCarpetaCartaRenuncia } = require('./src/utils/cartaRenuncia');
 const { LOGO_MUNI, LOGO_VIVIENDA } = require('./src/utils/logosInstitucionales');
 // (documentos generados en HTML — sin dependencia docx)
@@ -1541,7 +1541,7 @@ async function autenticarAdministrador(conexion, usuario, clave, bloquearCuenta 
 const CARTA_RENUNCIA_ORIGINAL = 'Carta de renuncia.html';
 const CARTA_RENUNCIA_FIRMADA = 'Carta de renuncia firmada.pdf';
 
-async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comiteId, p_admin_key: clave }) {
+async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comiteId, p_admin_key: clave, p_causal: causal }) {
   if (typeof personaId !== 'string' || !personaId.trim() ||
       typeof comiteId !== 'string' || !comiteId.trim()) {
     const err = new Error('Seleccione un solicitante y su comité.');
@@ -1558,11 +1558,17 @@ async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comite
      FROM personas p CROSS JOIN comites c WHERE p.id = $1 AND c.id = $2`,
     [personaId, comiteId]
   );
-  if (!datos || !personaPerteneceAComite(datos, {
+  const comiteCarta = datos && {
     id: datos.carta_comite_id, nombre: datos.carta_comite_nombre, programa_id: datos.programa_id,
-  }, datos.solicitudes)) {
-    const err = new Error('El solicitante no está registrado en este comité. Actualice el listado.');
+  };
+  if (!datos || (!personaPerteneceAComite(datos, comiteCarta, datos.solicitudes) && !personaEstuvoEnComite(datos, comiteCarta))) {
+    const err = new Error('El comité no figura en la asignación actual ni en el historial de traslados del solicitante.');
     err.status = 409;
+    throw err;
+  }
+  if (!comitesAnteriores(datos.observaciones).length && (typeof causal !== 'string' || !causal.trim() || causal.trim().length > 500)) {
+    const err = new Error('Ingrese el motivo de la renuncia (máximo 500 caracteres).');
+    err.status = 400;
     throw err;
   }
   if (!datos.nombre?.trim() || !validarRutServidor(datos.rut) || !datos.direccion?.trim() || !datos.carta_comite_nombre?.trim()) {
@@ -1573,6 +1579,7 @@ async function datosCartaRenuncia({ p_persona_id: personaId, p_comite_id: comite
   const carta = {
     nombre: datos.nombre.trim(), rut: formatRut(datos.rut), direccion: datos.direccion.trim(),
     comuna: datos.comuna?.trim() || '', comite: datos.carta_comite_nombre.trim(),
+    causal: !comitesAnteriores(datos.observaciones).length ? causal.trim() : '',
     fecha: new Intl.DateTimeFormat('es-CL', {
       dateStyle: 'long', timeZone: 'America/Santiago',
     }).format(new Date()),

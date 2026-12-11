@@ -8,7 +8,7 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import JSZip from "jszip";
 import { esCarpetaCartaRenuncia } from "./utils/cartaRenuncia";
 import { LOGO_MUNI, LOGO_VIVIENDA } from "./utils/logosInstitucionales";
-import { COMITES_FIJOS, COMITES_HABITABILIDAD, buscarComiteBase, normComiteComparar, personaPerteneceAComite } from "./utils/comitesRegistro";
+import { COMITES_FIJOS, COMITES_HABITABILIDAD, buscarComiteBase, normComiteComparar, personaPerteneceAComite, comitesAnteriores, personaEstuvoEnComite } from "./utils/comitesRegistro";
 import {
   COMITE_DESMARQUE,
   esDesmarcado,
@@ -1668,23 +1668,32 @@ function BotonCartaRenuncia({ persona, comites, alGuardar }) {
   const [abierto, setAbierto] = useState(false);
   const [comiteId, setComiteId] = useState("");
   const [clave, setClave] = useState("");
+  const [causal, setCausal] = useState("");
   const [carta, setCarta] = useState("");
   const [error, setError] = useState("");
   const [procesando, setProcesando] = useState(false);
   const vistaCarta = useRef(null);
+  const historial = comitesAnteriores(persona?.observaciones);
+  const anteriores = [...comites].filter(comite => personaEstuvoEnComite(persona, comite));
+  const actuales = historial.length ? [] : comites.filter(comite => personaPerteneceAComite(persona, comite));
+  const opciones = historial.length ? anteriores : actuales;
+  const ultimoAnterior = [...historial].reverse().map(nombre => anteriores.find(comite =>
+    normComiteComparar(comite.nombre) === normComiteComparar(nombre) ||
+    (buscarComiteBase(comite) && buscarComiteBase(comite) === buscarComiteBase({ nombre })))).find(Boolean);
 
   const cerrar = () => {
     if (procesando) return;
     setAbierto(false);
     setComiteId("");
     setClave("");
+    setCausal("");
     setCarta("");
     setError("");
   };
 
   const generar = async (e) => {
     e.preventDefault();
-    if (!comiteId || !clave || procesando) return;
+    if (!comiteId || !clave || (!historial.length && !causal.trim()) || procesando) return;
     setProcesando(true);
     setError("");
     const credencial = clave;
@@ -1694,6 +1703,7 @@ function BotonCartaRenuncia({ persona, comites, alGuardar }) {
         p_persona_id: persona.id,
         p_comite_id: comiteId,
         p_admin_key: credencial,
+        p_causal: historial.length ? "" : causal.trim(),
       });
       if (errorServidor) throw errorServidor;
       if (typeof data?.html !== "string" || !data.html) {
@@ -1712,7 +1722,7 @@ function BotonCartaRenuncia({ persona, comites, alGuardar }) {
   const estiloBoton = { padding: "7px 12px", border: "1px solid #BFDBFE", borderRadius: 8, background: "#EFF6FF", color: "#1e3a5f", fontSize: 12, fontWeight: 700, cursor: "pointer" };
   return (
     <div onClick={e => e.stopPropagation()}>
-      <button type="button" style={estiloBoton} onClick={() => setAbierto(true)}>Carta de renuncia</button>
+        <button type="button" style={estiloBoton} onClick={() => { setComiteId(ultimoAnterior?.id || actuales[0]?.id || ""); setAbierto(true); }}>Carta de renuncia</button>
       {abierto && (
         <Modal title="Carta de renuncia" onClose={cerrar}>
           {carta ? (
@@ -1730,15 +1740,22 @@ function BotonCartaRenuncia({ persona, comites, alGuardar }) {
             <form onSubmit={generar} style={{ display: "grid", gap: 12 }}>
               <p style={{ margin: 0 }}><strong>{persona.nombre}</strong></p>
               <label>
-                Nombre del comité
+                Comité al que renuncia
                 <select value={comiteId} onChange={e => { setComiteId(e.target.value); setError(""); }}
                   required disabled={procesando} autoFocus style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }}>
                   <option value="">Seleccione un comité</option>
-                  {[...comites].sort((a, b) => a.nombre.localeCompare(b.nombre, "es")).map(comite => (
+                  {[...opciones].sort((a, b) => a.nombre.localeCompare(b.nombre, "es")).map(comite => (
                     <option key={comite.id} value={comite.id}>{comite.nombre}</option>
                   ))}
                 </select>
               </label>
+              <p style={{ margin: 0, color: "#475569", fontSize: 13 }}>
+                {ultimoAnterior ? "Comité anterior identificado en el historial de traslados. Verifique que corresponda antes de generar la carta." : historial.length ? "No se pudo identificar el comité anterior en el listado. Revise el historial de la ficha." : "No hay traslados registrados. Puede generar la renuncia al comité actual indicando el motivo."}
+              </p>
+              {!historial.length && <label>Motivo de la renuncia
+                <textarea value={causal} onChange={e => setCausal(e.target.value)} required maxLength={500} disabled={procesando}
+                  style={{ display: "block", width: "100%", padding: 8, boxSizing: "border-box" }} />
+              </label>}
               <label>
                 Clave general del administrador
                 <input type="password" value={clave} onChange={e => setClave(e.target.value)} autoComplete="off"
@@ -1747,7 +1764,7 @@ function BotonCartaRenuncia({ persona, comites, alGuardar }) {
               {error && <p role="alert" style={{ margin: 0, color: "#B91C1C" }}>{error}</p>}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                 <button type="button" style={estiloBoton} disabled={procesando} onClick={cerrar}>Cancelar</button>
-                <button type="submit" style={estiloBoton} disabled={procesando || !comiteId || !clave}>
+                <button type="submit" style={estiloBoton} disabled={procesando || !comiteId || !clave || (!historial.length && !causal.trim())}>
                   {procesando ? "Guardando…" : "Generar carta"}
                 </button>
               </div>
